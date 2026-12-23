@@ -1,17 +1,51 @@
 package dev.theycreeper.miniGameManager.manager;
 
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.World;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class MiniGameRepositoryTest {
+    @Test
+    void persistsReturnLocationsAndRollsBackConflictingBatches() throws SQLException {
+        Connection connection = DriverManager.getConnection("jdbc:sqlite::memory:");
+        MiniGameRepository repository = new MiniGameRepository(() -> connection);
+        UUID player = UUID.randomUUID();
+        UUID other = UUID.randomUUID();
+        UUID worldId = UUID.randomUUID();
+        World world = mock(World.class);
+        when(world.getUID()).thenReturn(worldId);
+        Location original = new Location(world, 1.5, 65.25, -3.75, 90, 12);
+        try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(() -> Bukkit.getWorld(worldId)).thenReturn(world);
+            repository.saveReturnLocations(Map.of(player, original));
+            assertTrue(repository.hasReturnLocation(player));
+            assertEquals(original, repository.getReturnLocation(player));
+            assertThrows(IllegalStateException.class,
+                    () -> repository.saveReturnLocations(Map.of(player, original, other, original)));
+            assertFalse(repository.hasReturnLocation(other));
+            bukkit.when(() -> Bukkit.getWorld(worldId)).thenReturn(null);
+            assertThrows(IllegalStateException.class, () -> repository.getReturnLocation(player));
+            assertTrue(repository.hasReturnLocation(player));
+            repository.removeReturnLocation(player);
+            assertFalse(repository.hasReturnLocation(player));
+        } finally {
+            repository.close();
+        }
+    }
+
     @Test
     void retrievesAllGameNames() throws SQLException {
         Connection connection = DriverManager.getConnection("jdbc:sqlite::memory:");

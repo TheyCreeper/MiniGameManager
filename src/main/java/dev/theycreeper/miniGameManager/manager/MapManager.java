@@ -140,6 +140,22 @@ public class MapManager {
     }
 
     public void moveToGameMap(Player player, String mapName) {
+        World world;
+        try {
+            world = loadGameWorld(mapName);
+        } catch (IllegalStateException e) {
+            player.sendMessage(e.getMessage());
+            return;
+        }
+        if (world != null) {
+            Location spawn = world.getSpawnLocation();
+            player.teleport(spawn);
+        } else {
+            player.sendMessage("Unable to load map: " + mapName);
+        }
+    }
+
+    public World loadGameWorld(String mapName) {
         World world = Bukkit.getWorld(mapName);
 
         if (world == null) {
@@ -149,19 +165,12 @@ public class MapManager {
                 Path dimensionsRoot = Bukkit.getServer().getLevelDirectory().resolve("dimensions");
                 Path worldFolder = dimensionPath(dimensionsRoot, mapName);
                 if (!Files.isDirectory(worldFolder)) {
-                    player.sendMessage("Map folder not found: " + worldFolder);
-                    return;
+                    throw new IllegalStateException("Map folder not found: " + worldFolder);
                 }
 
                 world = Bukkit.createWorld(creator);
             }
         }
-
-        if (world != null) {
-            Location spawn = world.getSpawnLocation();
-            player.teleport(spawn);
-        } else {
-            player.sendMessage("Unable to load map: " + mapName);
-        }
+        return world;
     }
 }

@@ -1,3 +1,6 @@
+# Seconds after the minimum number of players join before the game starts.
+queue-countdown-seconds: 15
+
 mysql:
   # Set to false to use the local SQLite database instead.
   # When enabled, create the MySQL database and provide valid connection details.

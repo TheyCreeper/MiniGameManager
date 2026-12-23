@@ -1,64 +1,428 @@
 package dev.theycreeper.miniGameManager.manager;
 
-import dev.theycreeper.miniGameManager.models.GameQueue;
+import dev.theycreeper.miniGameManager.MiniGameManager;
+import dev.theycreeper.miniGameManager.api.GameSession;
+import dev.theycreeper.miniGameManager.api.MiniGameProvider;
 import dev.theycreeper.partyLib.PartyLib;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.World;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.server.PluginDisableEvent;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.scoreboard.Scoreboard;
 
-import java.util.Arrays;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.logging.Level;
 
-public class QueueManager {
-    private static QueueManager instance;
+public final class QueueManager implements Listener {
+    private final MiniGameManager plugin;
+    private final Map<String, Registration> providers = new LinkedHashMap<>();
+    private final Map<String, WaitingQueue> queues = new LinkedHashMap<>();
+    private final Map<UUID, ActiveSession> sessions = new LinkedHashMap<>();
+    private final int countdownSeconds;
 
-    private QueueManager() {
+    public QueueManager(MiniGameManager plugin) {
+        this.plugin = plugin;
+        countdownSeconds = plugin.getConfig().getInt("queue-countdown-seconds", 15);
+        if (countdownSeconds < 0) throw new IllegalStateException("queue-countdown-seconds must not be negative");
     }
 
-    public static QueueManager getInstance() {
-        if (instance == null) instance = new QueueManager();
-        return instance;
+    public void register(Plugin owner, MiniGameProvider provider) {
+        requireMainThread();
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(provider, "provider");
+        String id = Objects.requireNonNull(provider.id(), "game id");
+        if (!id.matches("[a-z0-9_-]+")) throw new IllegalArgumentException("Invalid game id: " + id);
+        if (id.equals("leave")) throw new IllegalArgumentException("Game id 'leave' is reserved");
+        if (provider.minPlayers() < 1 || provider.maxPlayers() < provider.minPlayers()) {
+            throw new IllegalArgumentException("Invalid player limits for " + id);
+        }
+        if (providers.putIfAbsent(id, new Registration(owner, provider)) != null) {
+            throw new IllegalStateException("Game already registered: " + id);
+        }
+        plugin.getLogger().info("Registered game " + id + " from " + owner.getName());
     }
 
-    // Workflow:
-    // 1. Get all the queues of the game you wanna play
-    // 2. Get all the party members
-    // 3. Check which queue has enough room for the full party
-    // 4. Queue up those players and send them to the world
-    public void QueuePlayers(UUID executor, String gameName) {
-        if (PartyLib.getInstance().getMembers(executor).isPresent()) {
-            List<UUID> partyList = PartyLib.getInstance().getMembers(executor).get();
-            GameQueue validQueue = FindValidQueue(gameName, partyList);
-            if (validQueue == null) {
-                // Move the entire party to the lobby
-                String mapName = MapManager.getInstance().CopyMap(getRandomMap(MiniGameRepository.getInstance().getAllMapUuid(gameName)), gameName);
-                mapName = Arrays.stream(mapName.split("/")).toList().getLast();
-                validQueue = new GameQueue(UUID.randomUUID().toString(), partyList, MiniGameRepository.getInstance().getGameUuid(gameName), mapName);
-                MiniGameRepository.getInstance().addNewQueue(validQueue.getQueueUuid(), validQueue.getGameUuid(), validQueue.getMapName());
+    public void unregister(Plugin owner, String gameId) {
+        requireMainThread();
+        Registration registration = providers.get(gameId);
+        if (registration == null) return;
+        if (registration.owner() != owner) throw new IllegalArgumentException("Game belongs to another plugin: " + gameId);
+        providers.remove(gameId);
+        WaitingQueue queue = queues.remove(gameId);
+        if (queue != null) {
+            tell(queue.players, "The game is no longer available.");
+            returnWaitingPlayers(queue);
+        }
+        for (ActiveSession session : List.copyOf(sessions.values())) {
+            if (session.gameId().equals(gameId)) stop(session, registration.provider());
+        }
+    }
+
+    public void shutdown() {
+        for (Map.Entry<String, Registration> entry : List.copyOf(providers.entrySet())) {
+            unregister(entry.getValue().owner(), entry.getKey());
+        }
+    }
+
+    public List<String> registeredGameIds() {
+        return List.copyOf(providers.keySet());
+    }
+
+    public void queuePlayers(UUID executor, String gameId) {
+        requireMainThread();
+        Registration registration = providers.get(gameId);
+        if (registration == null) throw new IllegalStateException("No plugin registered game: " + gameId);
+        if (!MiniGameRepository.getInstance().getAllGameNames().contains(gameId)) {
+            throw new IllegalStateException("Game has not been added: " + gameId);
+        }
+        List<UUID> members = PartyLib.getInstance().getMembers(executor).orElse(List.of(executor));
+        if (members.isEmpty() || new LinkedHashSet<>(members).size() != members.size()) {
+            throw new IllegalStateException("The party has invalid members");
+        }
+        if (members.size() > registration.provider().maxPlayers()) {
+            throw new IllegalStateException("The party is too large for this game");
+        }
+        for (UUID member : members) {
+            if (Bukkit.getPlayer(member) == null) throw new IllegalStateException("All party members must be online");
+            if (isBusy(member)) throw new IllegalStateException("A party member is already queued or in a game");
+            if (MiniGameRepository.getInstance().hasReturnLocation(member)) {
+                throw new IllegalStateException("A party member must return from their previous game first");
             }
-            MapManager.getInstance().moveParyToMap(partyList, gameName, validQueue.getMapName());
-        } else {
-            // do smt idk
+        }
+        WaitingQueue queue = queues.get(gameId);
+        if (queue == null) queue = createQueue(gameId, registration.provider());
+        if (queue.players.size() + members.size() > registration.provider().maxPlayers()) {
+            throw new IllegalStateException("The queue does not have room for the whole party");
+        }
+        Map<UUID, Location> returns = new LinkedHashMap<>();
+        Map<UUID, Scoreboard> scoreboards = new LinkedHashMap<>();
+        for (UUID member : members) {
+            Player player = Objects.requireNonNull(Bukkit.getPlayer(member), "online player");
+            returns.put(member, player.getLocation().clone());
+            scoreboards.put(member, player.getScoreboard());
+        }
+        MiniGameRepository.getInstance().saveReturnLocations(returns);
+        try {
+            for (UUID member : members) {
+                Player player = Bukkit.getPlayer(member);
+                if (player == null || !player.teleport(queue.spawn)) {
+                    throw new IllegalStateException("Could not move the party to the game lobby");
+                }
+                player.setScoreboard(queue.scoreboard.board());
+            }
+            queue.players.addAll(members);
+            queue.returns.putAll(returns);
+            queue.previousScoreboards.putAll(scoreboards);
+            queues.putIfAbsent(gameId, queue);
+            updateScoreboard(queue, registration.provider());
+        } catch (RuntimeException e) {
+            for (UUID member : members) {
+                queue.players.remove(member);
+                queue.returns.remove(member);
+                queue.previousScoreboards.remove(member);
+                Player player = Bukkit.getPlayer(member);
+                if (player != null) {
+                    restoreScoreboard(player, queue.scoreboard.board(), scoreboards.get(member));
+                    returnPlayer(player, returns.get(member));
+                }
+            }
+            if (queue.players.isEmpty()) queues.remove(gameId, queue);
+            else if (queue.players.size() < registration.provider().minPlayers()) queue.remaining = -1;
+            throw e;
+        }
+        tell(queue.players, "Queued for " + gameId + " (" + queue.players.size() + "/"
+                + registration.provider().maxPlayers() + ").");
+    }
+
+    public void leaveQueue(UUID playerId) {
+        requireMainThread();
+        for (Map.Entry<String, WaitingQueue> entry : List.copyOf(queues.entrySet())) {
+            WaitingQueue queue = entry.getValue();
+            if (!queue.players.remove(playerId)) continue;
+            Player player = Bukkit.getPlayer(playerId);
+            Location destination = queue.returns.remove(playerId);
+            Scoreboard previous = queue.previousScoreboards.remove(playerId);
+            if (player != null) {
+                restoreScoreboard(player, queue.scoreboard.board(), previous);
+                returnPlayer(player, destination);
+            }
+            if (queue.players.isEmpty()) queues.remove(entry.getKey(), queue);
+            else {
+                MiniGameProvider provider = providers.get(entry.getKey()).provider();
+                if (queue.players.size() < provider.minPlayers()) queue.remaining = -1;
+                updateScoreboard(queue, provider);
+            }
             return;
         }
+        throw new IllegalStateException("You are not in a queue");
     }
 
-    private GameQueue FindValidQueue(String gameName, List<UUID> partyList) {
-        List<GameQueue> gameQueues = MiniGameRepository.getInstance().getAllQueueForGame(gameName);
-        for (GameQueue queue : gameQueues) {
-            if (queue.getQueuedCount() + partyList.size() <= 16) {
-                MiniGameRepository.getInstance().addPlayerQueue(partyList, queue.getQueueUuid());
-                return queue;
+    public void tick() {
+        requireMainThread();
+        for (Map.Entry<String, WaitingQueue> entry : List.copyOf(queues.entrySet())) {
+            String id = entry.getKey();
+            WaitingQueue queue = entry.getValue();
+            Registration registration = providers.get(id);
+            if (registration == null) continue;
+            try {
+                MiniGameProvider provider = registration.provider();
+                if (queue.players.size() < provider.minPlayers() || !provider.isAvailable()) {
+                    queue.remaining = -1;
+                    updateScoreboard(queue, provider);
+                    continue;
+                }
+                if (queue.remaining < 0) queue.remaining = countdownSeconds;
+                updateScoreboard(queue, provider);
+                if (queue.remaining == 0) {
+                    start(id, queue, provider);
+                } else {
+                    tell(queue.players, "Starting " + id + " in " + queue.remaining + " seconds.");
+                    queue.remaining--;
+                }
+            } catch (RuntimeException e) {
+                tell(queue.players, "Could not start " + id + ": " + e.getMessage());
+                if (queues.remove(id, queue)) returnWaitingPlayers(queue);
+                plugin.getLogger().log(Level.SEVERE, "Could not start game " + id, e);
             }
         }
-        return null;
     }
 
-    private String getRandomMap(List<String> mapList) {
-        if (mapList == null || mapList.isEmpty()) {
-            return null; // Or throw an IllegalArgumentException
+    private WaitingQueue createQueue(String id, MiniGameProvider provider) {
+        List<String> maps = MiniGameRepository.getInstance().getAllMapUuid(id);
+        if (maps == null || maps.isEmpty()) throw new IllegalStateException("No maps configured for " + id);
+        String mapId = maps.get(ThreadLocalRandom.current().nextInt(maps.size()));
+        String mapName = MiniGameRepository.getInstance().getMapName(UUID.fromString(mapId));
+        String copied = Path.of(MapManager.getInstance().CopyMap(mapId, id)).getFileName().toString();
+        World world = MapManager.getInstance().loadGameWorld("destinationMap/" + id + "/" + copied);
+        if (world == null) throw new IllegalStateException("Could not load copied map " + copied);
+        Location spawn = provider.queueSpawn(mapName, world);
+        if (spawn == null || !world.equals(spawn.getWorld())) {
+            throw new IllegalStateException("Invalid lobby spawn for map " + mapName);
+        }
+        return new WaitingQueue(mapName, world, spawn.clone());
+    }
+
+    private void start(String id, WaitingQueue queue, MiniGameProvider provider) {
+        ActiveSession session = new ActiveSession(id, queue.mapName, queue.world, queue.returns,
+                queue.previousScoreboards);
+        queues.remove(id, queue);
+        sessions.put(session.id(), session);
+        try {
+            for (UUID playerId : session.players()) {
+                Player player = Bukkit.getPlayer(playerId);
+                if (player == null) throw new IllegalStateException("A queued player went offline");
+                restoreScoreboard(player, queue.scoreboard.board(), queue.previousScoreboards.get(playerId));
+            }
+            provider.start(session);
+        } catch (RuntimeException e) {
+            try {
+                provider.stop(session);
+            } catch (RuntimeException cleanupError) {
+                e.addSuppressed(cleanupError);
+            } finally {
+                session.finish();
+            }
+            throw e;
+        }
+    }
+
+    private void stop(ActiveSession session, MiniGameProvider provider) {
+        try {
+            provider.stop(session);
+        } catch (RuntimeException e) {
+            plugin.getLogger().log(Level.SEVERE, "Failed to stop game " + session.id(), e);
+        } finally {
+            session.finish();
+        }
+    }
+
+    private boolean isBusy(UUID player) {
+        return queues.values().stream().anyMatch(queue -> queue.players.contains(player))
+                || sessions.values().stream().anyMatch(session -> session.players().contains(player));
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        UUID player = event.getPlayer().getUniqueId();
+        for (ActiveSession session : sessions.values()) {
+            if (session.players().contains(player)) session.departed.add(player);
+        }
+        for (Map.Entry<String, WaitingQueue> entry : List.copyOf(queues.entrySet())) {
+            WaitingQueue queue = entry.getValue();
+            if (!queue.players.remove(player)) continue;
+            restoreScoreboard(event.getPlayer(), queue.scoreboard.board(), queue.previousScoreboards.remove(player));
+            queue.returns.remove(player);
+            if (queue.players.isEmpty()) queues.remove(entry.getKey(), queue);
+            else {
+                MiniGameProvider provider = providers.get(entry.getKey()).provider();
+                if (queue.players.size() < provider.minPlayers()) queue.remaining = -1;
+                updateScoreboard(queue, provider);
+            }
+        }
+    }
+
+    @EventHandler
+    public void onJoin(PlayerJoinEvent event) {
+        Player player = event.getPlayer();
+        Bukkit.getScheduler().runTask(plugin, () -> restoreOnJoin(player));
+    }
+
+    private void restoreOnJoin(Player player) {
+        if (!player.isOnline()) return;
+        ActiveSession active = sessions.values().stream()
+                .filter(session -> session.players().contains(player.getUniqueId()))
+                .findFirst().orElse(null);
+        if (active != null && !active.departed.contains(player.getUniqueId())) return;
+        try {
+            Location destination = MiniGameRepository.getInstance().getReturnLocation(player.getUniqueId());
+            if (destination != null && returnPlayer(player, destination) && active != null) {
+                active.returns.remove(player.getUniqueId());
+                Scoreboard previous = active.previousScoreboards.remove(player.getUniqueId());
+                restoreScoreboard(player, previous);
+            }
+        } catch (RuntimeException e) {
+            plugin.getLogger().log(Level.SEVERE, "Could not load return location for " + player.getName(), e);
+            player.sendMessage("Could not return you to your previous location; contact an administrator.");
+        }
+    }
+
+    @EventHandler
+    public void onPluginDisable(PluginDisableEvent event) {
+        for (Map.Entry<String, Registration> entry : List.copyOf(providers.entrySet())) {
+            if (entry.getValue().owner() == event.getPlugin()) unregister(event.getPlugin(), entry.getKey());
+        }
+    }
+
+    private boolean returnPlayer(Player player, Location destination) {
+        try {
+            if (player.teleport(destination)) {
+                MiniGameRepository.getInstance().removeReturnLocation(player.getUniqueId());
+                return true;
+            }
+        } catch (RuntimeException e) {
+            plugin.getLogger().log(Level.WARNING, "Could not return " + player.getName() + " from a game", e);
+        }
+        plugin.getLogger().warning("Could not return " + player.getName() + " from a game");
+        player.sendMessage("Could not return you to your previous location; contact an administrator.");
+        return false;
+    }
+
+    private void returnWaitingPlayers(WaitingQueue queue) {
+        for (UUID id : queue.players) {
+            Player player = Bukkit.getPlayer(id);
+            if (player == null) continue;
+            restoreScoreboard(player, queue.scoreboard.board(), queue.previousScoreboards.get(id));
+            returnPlayer(player, queue.returns.get(id));
+        }
+        queue.players.clear();
+    }
+
+    private void updateScoreboard(WaitingQueue queue, MiniGameProvider provider) {
+        boolean available = provider.isAvailable();
+        int remaining = queue.remaining < 0 ? countdownSeconds : queue.remaining;
+        queue.scoreboard.update(queue.mapName, queue.players.size(), provider.minPlayers(),
+                provider.maxPlayers(), available, remaining);
+    }
+
+    private void restoreScoreboard(Player player, Scoreboard current, Scoreboard previous) {
+        try {
+            if (player.getScoreboard() == current && previous != null) player.setScoreboard(previous);
+        } catch (RuntimeException e) {
+            plugin.getLogger().log(Level.WARNING, "Could not restore scoreboard for " + player.getName(), e);
+        }
+    }
+
+    private void restoreScoreboard(Player player, Scoreboard previous) {
+        if (previous == null) return;
+        try {
+            player.setScoreboard(previous);
+        } catch (RuntimeException e) {
+            plugin.getLogger().log(Level.WARNING, "Could not restore scoreboard for " + player.getName(), e);
+        }
+    }
+
+    private static void tell(Iterable<UUID> players, String message) {
+        for (UUID id : players) {
+            Player player = Bukkit.getPlayer(id);
+            if (player != null) player.sendMessage(message);
+        }
+    }
+
+    private static void requireMainThread() {
+        if (!Bukkit.isPrimaryThread()) throw new IllegalStateException("Game operations must run on the server thread");
+    }
+
+    private record Registration(Plugin owner, MiniGameProvider provider) {}
+
+    private static final class WaitingQueue {
+        private final Set<UUID> players = new LinkedHashSet<>();
+        private final Map<UUID, Location> returns = new LinkedHashMap<>();
+        private final Map<UUID, Scoreboard> previousScoreboards = new LinkedHashMap<>();
+        private final String mapName;
+        private final World world;
+        private final Location spawn;
+        private final QueueScoreboard scoreboard = new QueueScoreboard();
+        private int remaining = -1;
+
+        private WaitingQueue(String mapName, World world, Location spawn) {
+            this.mapName = mapName;
+            this.world = world;
+            this.spawn = spawn;
+        }
+    }
+
+    private final class ActiveSession implements GameSession {
+        private final UUID id = UUID.randomUUID();
+        private final String gameId;
+        private final String mapName;
+        private final World world;
+        private final Map<UUID, Location> returns;
+        private final Map<UUID, Scoreboard> previousScoreboards;
+        private final List<UUID> players;
+        private final Set<UUID> departed = new LinkedHashSet<>();
+
+        private ActiveSession(String gameId, String mapName, World world, Map<UUID, Location> returns,
+                              Map<UUID, Scoreboard> previousScoreboards) {
+            this.gameId = gameId;
+            this.mapName = mapName;
+            this.world = world;
+            this.returns = returns;
+            this.previousScoreboards = previousScoreboards;
+            players = List.copyOf(returns.keySet());
         }
 
-        int randomIndex = ThreadLocalRandom.current().nextInt(mapList.size());
-        return mapList.get(randomIndex);
+        @Override public UUID id() { return id; }
+        @Override public String gameId() { return gameId; }
+        @Override public String mapName() { return mapName; }
+        @Override public World world() { return world; }
+        @Override public List<UUID> players() { return players; }
+
+        @Override
+        public void finish() {
+            requireMainThread();
+            if (sessions.remove(id) == null) return;
+            for (Map.Entry<UUID, Location> entry : returns.entrySet()) {
+                Player player = Bukkit.getPlayer(entry.getKey());
+                if (player != null) {
+                    Scoreboard previous = previousScoreboards.get(entry.getKey());
+                    restoreScoreboard(player, previous);
+                    returnPlayer(player, entry.getValue());
+                }
+            }
+        }
     }
 }

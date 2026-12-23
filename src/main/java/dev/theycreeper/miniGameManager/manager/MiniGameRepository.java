@@ -4,6 +4,9 @@ import dev.theycreeper.miniGameManager.MiniGameManager;
 import dev.theycreeper.miniGameManager.models.GameQueue;
 import dev.theycreeper.miniGameManager.utils.ConfigHandler;
 import org.bukkit.entity.Player;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.World;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -95,12 +98,83 @@ public final class MiniGameRepository {
                         queue_uuid VARCHAR(36) NOT NULL,
                         FOREIGN KEY (queue_uuid) REFERENCES queue(uuid)
                     )""");
+            statement.execute("""
+                    CREATE TABLE IF NOT EXISTS player_return (
+                        player_uuid VARCHAR(36) NOT NULL PRIMARY KEY,
+                        world_uuid VARCHAR(36) NOT NULL,
+                        x DOUBLE NOT NULL,
+                        y DOUBLE NOT NULL,
+                        z DOUBLE NOT NULL,
+                        yaw REAL NOT NULL,
+                        pitch REAL NOT NULL
+                    )""");
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to initialize minigame tables", e);
         }
     }
 
     // Game methods
+    public synchronized void saveReturnLocations(Map<UUID, Location> locations) {
+        transact("save player return locations", connection -> {
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO player_return (player_uuid, world_uuid, x, y, z, yaw, pitch) VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+                for (Map.Entry<UUID, Location> entry : locations.entrySet()) {
+                    Location location = entry.getValue();
+                    World world = Objects.requireNonNull(location.getWorld(), "return world");
+                    insert.setString(1, entry.getKey().toString());
+                    insert.setString(2, world.getUID().toString());
+                    insert.setDouble(3, location.getX());
+                    insert.setDouble(4, location.getY());
+                    insert.setDouble(5, location.getZ());
+                    insert.setFloat(6, location.getYaw());
+                    insert.setFloat(7, location.getPitch());
+                    insert.addBatch();
+                }
+                insert.executeBatch();
+            }
+            return null;
+        });
+    }
+
+    public synchronized boolean hasReturnLocation(UUID playerId) {
+        return transact("check player return location", connection -> {
+            try (PreparedStatement query = connection.prepareStatement(
+                    "SELECT 1 FROM player_return WHERE player_uuid = ?")) {
+                query.setString(1, playerId.toString());
+                try (ResultSet row = query.executeQuery()) {
+                    return row.next();
+                }
+            }
+        });
+    }
+
+    public synchronized Location getReturnLocation(UUID playerId) {
+        return transact("get player return location", connection -> {
+            try (PreparedStatement query = connection.prepareStatement(
+                    "SELECT world_uuid, x, y, z, yaw, pitch FROM player_return WHERE player_uuid = ?")) {
+                query.setString(1, playerId.toString());
+                try (ResultSet row = query.executeQuery()) {
+                    if (!row.next()) return null;
+                    UUID worldId = UUID.fromString(row.getString(1));
+                    World world = Bukkit.getWorld(worldId);
+                    if (world == null) throw new IllegalStateException("Return world is not loaded: " + worldId);
+                    return new Location(world, row.getDouble(2), row.getDouble(3), row.getDouble(4),
+                            row.getFloat(5), row.getFloat(6));
+                }
+            }
+        });
+    }
+
+    public synchronized void removeReturnLocation(UUID playerId) {
+        transact("remove player return location", connection -> {
+            try (PreparedStatement delete = connection.prepareStatement("DELETE FROM player_return WHERE player_uuid = ?")) {
+                delete.setString(1, playerId.toString());
+                delete.executeUpdate();
+            }
+            return null;
+        });
+    }
+
     public synchronized void addGame(String name) {
         Objects.requireNonNull(name, "name");
         UUID id = UUID.randomUUID();
@@ -164,6 +238,19 @@ public final class MiniGameRepository {
     }
 
     // Map methods
+    public synchronized String getMapName(UUID id) {
+        Objects.requireNonNull(id, "id");
+        return transact("get map name", connection -> {
+            try (PreparedStatement query = connection.prepareStatement("SELECT name FROM origin_map WHERE id = ?")) {
+                query.setString(1, id.toString());
+                try (ResultSet row = query.executeQuery()) {
+                    if (!row.next()) throw new SQLException("Map does not exist: " + id);
+                    return row.getString(1);
+                }
+            }
+        });
+    }
+
     public synchronized void addNewMap(UUID mapUuid, UUID gameId, String name) {
         Objects.requireNonNull(gameId, "game_id");
         transact("create origin_map", connection -> {

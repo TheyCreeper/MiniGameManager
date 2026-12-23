@@ -15,4 +15,5 @@ commands:
   savexit:
     description: Save and exit the editted map
   queue:
-    description: Queue the party to a new game
+    description: Join a game queue or leave your current queue
+    usage: /queue <game-id|leave>
