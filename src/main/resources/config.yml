@@ -1,0 +1,8 @@
+mysql:
+  # Set to false to use the local SQLite database instead.
+  # When enabled, create the MySQL database and provide valid connection details.
+  enabled: true
+  ip: "localhost:3306"
+  name: mini_game_db
+  username: username1
+  password: badpassword!

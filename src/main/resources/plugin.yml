@@ -1,0 +1,18 @@
+name: MiniGameManager
+version: '${version}'
+
+main: dev.theycreeper.miniGameManager.MiniGameManager
+api-version: '26.3'
+load: POSTWORLD
+depend: [ PartyLib ]
+commands:
+  addgame:
+    description: Add a game to the servers
+  addmap:
+    description: Add a map to a game
+  editmap:
+    description: Edit a map of a game
+  savexit:
+    description: Save and exit the editted map
+  queue:
+    description: Queue the party to a new game
