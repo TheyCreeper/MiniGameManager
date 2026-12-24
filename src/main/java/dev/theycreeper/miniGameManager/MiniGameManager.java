@@ -4,6 +4,7 @@ import dev.theycreeper.miniGameManager.Listeners.ItemClickListener;
 import dev.theycreeper.miniGameManager.commands.*;
 import dev.theycreeper.miniGameManager.manager.SQLHandler;
 import dev.theycreeper.miniGameManager.manager.QueueManager;
+import dev.theycreeper.miniGameManager.manager.MapManager;
 import dev.theycreeper.miniGameManager.api.MiniGameProvider;
 import dev.theycreeper.miniGameManager.Listeners.TabListener;
 import dev.theycreeper.miniGameManager.utils.ConfigHandler;
@@ -46,6 +47,7 @@ public final class MiniGameManager extends JavaPlugin {
     @Override
     public void onDisable() {
         if (queueManager != null) queueManager.shutdown();
+        MapManager.getInstance().shutdown();
         if (tabListener != null) tabListener.shutdown();
         try {
             if (repository != null) {

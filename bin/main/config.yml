@@ -1,3 +1,0 @@
-# Seconds after the minimum number of players join before the game starts.
-queue-countdown-seconds: 15
-database-name: minigame-db

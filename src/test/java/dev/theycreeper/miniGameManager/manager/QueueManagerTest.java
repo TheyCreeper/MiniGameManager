@@ -56,11 +56,90 @@ class QueueManagerTest {
             f.first.setScoreboard(mock(Scoreboard.class));
             session.getValue().finish();
             session.getValue().finish();
+            verify(f.maps).deleteCopiedWorld("example", f.gameWorld);
             verify(f.first).teleport(f.firstOrigin);
             verify(f.second).teleport(f.secondOrigin);
             verify(f.first, times(2)).setScoreboard(f.firstBoard);
             verify(f.repository, times(1)).removeReturnLocation(f.firstId);
             assertTrue(f.manager.getPlayerActiveSession(f.firstId).isEmpty());
+        }
+    }
+
+    @Test
+    void requeuesPartyMembersFromAnActiveGameWithoutReturningThemAgain() {
+        try (Fixture f = new Fixture()) {
+            f.joinBoth();
+            f.manager.tick();
+            f.manager.tick();
+            f.manager.tick();
+            ArgumentCaptor<GameSession> session = ArgumentCaptor.forClass(GameSession.class);
+            verify(f.provider).start(session.capture());
+            when(f.provider.canRemovePlayer()).thenReturn(true);
+            when(f.party.getMembers(f.firstId)).thenReturn(Optional.of(List.of(f.firstId, f.secondId)));
+
+            f.manager.queuePlayers(f.firstId, "example");
+
+            verify(f.provider).removePlayer(session.getValue(), f.first);
+            verify(f.provider).removePlayer(session.getValue(), f.second);
+            assertTrue(f.manager.getPlayerActiveSession(f.firstId).isEmpty());
+            session.getValue().finish();
+            verify(f.first, times(1)).teleport(f.firstOrigin);
+            verify(f.second, times(1)).teleport(f.secondOrigin);
+        }
+    }
+
+    @Test
+    void doesNotRemovePartyMembersWhenTheirGameCannotReleaseThem() {
+        try (Fixture f = new Fixture()) {
+            f.joinBoth();
+            f.manager.tick();
+            f.manager.tick();
+            f.manager.tick();
+            when(f.party.getMembers(f.firstId)).thenReturn(Optional.of(List.of(f.firstId, f.secondId)));
+            assertThrows(IllegalStateException.class, () -> f.manager.queuePlayers(f.firstId, "example"));
+            verify(f.provider, never()).removePlayer(any(), any());
+        }
+    }
+
+    @Test
+    void requeuesPartyWhenRemovingAPlayerEndsTheirGame() {
+        try (Fixture f = new Fixture()) {
+            f.joinBoth();
+            f.manager.tick();
+            f.manager.tick();
+            f.manager.tick();
+            ArgumentCaptor<GameSession> session = ArgumentCaptor.forClass(GameSession.class);
+            verify(f.provider).start(session.capture());
+            when(f.provider.canRemovePlayer()).thenReturn(true);
+            when(f.party.getMembers(f.firstId)).thenReturn(Optional.of(List.of(f.firstId, f.secondId)));
+            doAnswer(invocation -> {
+                session.getValue().finish();
+                return null;
+            }).when(f.provider).removePlayer(session.getValue(), f.first);
+
+            f.manager.queuePlayers(f.firstId, "example");
+
+            verify(f.provider, never()).removePlayer(session.getValue(), f.second);
+            verify(f.first, times(1)).teleport(f.firstOrigin);
+            verify(f.second, times(1)).teleport(f.secondOrigin);
+        }
+    }
+
+    @Test
+    void retriesReturnWithoutRemovingPlayerFromTheGameTwice() {
+        try (Fixture f = new Fixture()) {
+            f.joinBoth();
+            f.manager.tick();
+            f.manager.tick();
+            f.manager.tick();
+            when(f.provider.canRemovePlayer()).thenReturn(true);
+            when(f.first.teleport(f.firstOrigin)).thenReturn(false, true);
+
+            assertThrows(IllegalStateException.class, () -> f.manager.queuePlayers(f.firstId, "example"));
+            f.manager.queuePlayers(f.firstId, "example");
+
+            verify(f.provider, times(1)).removePlayer(any(), eq(f.first));
+            verify(f.first, times(2)).teleport(f.firstOrigin);
         }
     }
 

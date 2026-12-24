@@ -24,7 +24,9 @@ settings as well as the manager's map.
 
 Players use `/queue <game-id>`. Party members are taken from PartyLib; players
 without a party can queue alone. Everyone in the party must be online and have
-room in the same queue. The manager selects a random map when the queue is created;
+room in the same queue. Requeueing removes party members from their current
+games when those providers support leaving early; this can affect the outcome
+of an ongoing game. The manager selects a random map when the queue is created;
 everyone joining is sent to its copied world's lobby spawn. A sidebar shows
 the map, player count, and waiting or countdown status. Use `/queue leave`
 to leave individually. The countdown starts when the provider's minimum player count is reached and the
@@ -37,10 +39,11 @@ map and players. At completion,
 the manager returns players to their previous locations. Return locations are
 stored in the database so disconnected players can be returned on their next
 join, including after a restart. The original world must be loaded. Waiting
-queues themselves do not survive a restart. Copied worlds are not automatically
-deleted and require administrator cleanup when no longer in use.
+queues themselves do not survive a restart. Finished games' copied worlds are
+unloaded and deleted after players return; if unloading or deletion fails, an
+error is logged and administrator cleanup may be required.
 Players who disconnect during a game return to their previous location when
-they rejoin; they cannot queue again until that session ends.
+they rejoin and can then queue again.
 The tab list shows players in the viewer's current world, without changing
 in-world player visibility.
 
@@ -68,6 +71,10 @@ and maximum player counts, and whether it can accept another session. Its
 configured map name, copied `World`, and immutable player UUID snapshot. The
 manager has already run the countdown; start the game immediately. The provider
 owns game-specific setup, rules, disconnect handling, and cleanup.
+To allow parties to requeue while a session is running, override
+`canRemovePlayer()` and `removePlayer(session, player)` to restore the
+player's game-specific state and remove them from the game. Removal may finish
+the session.
 The optional `queueSpawn(mapName, world)` method can specify a lobby spawn in
 the copied world; its default uses the world's spawn location.
 

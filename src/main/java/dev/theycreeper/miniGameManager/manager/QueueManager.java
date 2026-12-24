@@ -103,18 +103,41 @@ public final class QueueManager implements Listener {
         if (members.size() > registration.provider().maxPlayers()) {
             throw new IllegalStateException("The party is too large for this game");
         }
+        boolean requeueing = false;
         for (UUID member : members) {
             if (Bukkit.getPlayer(member) == null) throw new IllegalStateException("All party members must be online");
-            if (isBusy(member)) throw new IllegalStateException("A party member is already queued or in a game");
-            if (SQLHandler.getInstance().hasReturnLocation(member)) {
+            if (queues.values().stream().anyMatch(waiting -> waiting.players.contains(member))) {
+                throw new IllegalStateException("A party member is already queued");
+            }
+            ActiveSession active = activeSession(member);
+            if (active != null) {
+                requeueing = true;
+                if (!active.departed.contains(member) && !active.removedFromGame.contains(member)) {
+                    Registration current = providers.get(active.gameId());
+                    if (current == null || !current.provider().canRemovePlayer()) {
+                        throw new IllegalStateException("A party member's game does not support leaving early");
+                    }
+                }
+            } else if (SQLHandler.getInstance().hasReturnLocation(member)) {
                 throw new IllegalStateException("A party member must return from their previous game first");
             }
         }
         WaitingQueue queue = queues.get(gameId);
-        if (queue == null) queue = createQueue(gameId, registration.provider());
-        if (queue.players.size() + members.size() > registration.provider().maxPlayers()) {
+        if (queue != null && queue.players.size() + members.size() > registration.provider().maxPlayers()) {
             throw new IllegalStateException("The queue does not have room for the whole party");
         }
+        for (UUID member : members) {
+            ActiveSession active = activeSession(member);
+            if (active != null) releasePlayer(active, Objects.requireNonNull(Bukkit.getPlayer(member)));
+        }
+        if (requeueing) {
+            for (UUID member : members) {
+                if (SQLHandler.getInstance().hasReturnLocation(member)) {
+                    throw new IllegalStateException("Could not return a party member from their previous game");
+                }
+            }
+        }
+        if (queue == null) queue = createQueue(gameId, registration.provider());
         Map<UUID, Location> returns = new LinkedHashMap<>();
         Map<UUID, Scoreboard> scoreboards = new LinkedHashMap<>();
         for (UUID member : members) {
@@ -257,16 +280,38 @@ public final class QueueManager implements Listener {
         }
     }
 
-    private boolean isBusy(UUID player) {
-        return queues.values().stream().anyMatch(queue -> queue.players.contains(player))
-                || sessions.values().stream().anyMatch(session -> session.players().contains(player));
+    private ActiveSession activeSession(UUID player) {
+        return sessions.values().stream()
+                .filter(session -> session.players().contains(player) && !session.released.contains(player))
+                .findFirst().orElse(null);
+    }
+
+    private void releasePlayer(ActiveSession session, Player player) {
+        UUID id = player.getUniqueId();
+        if (!session.departed.contains(id) && !session.removedFromGame.contains(id)) {
+            providers.get(session.gameId()).provider().removePlayer(session, player);
+            session.removedFromGame.add(id);
+        }
+        if (!sessions.containsKey(session.id())) {
+            if (SQLHandler.getInstance().hasReturnLocation(id)) {
+                throw new IllegalStateException("Could not return a party member from their previous game");
+            }
+            return;
+        }
+        Location destination = session.returns.get(id);
+        if (destination != null && !returnPlayer(player, destination)) {
+            throw new IllegalStateException("Could not return a party member from their previous game");
+        }
+        restoreScoreboard(player, session.previousScoreboards.remove(id));
+        session.returns.remove(id);
+        session.released.add(id);
     }
 
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         UUID player = event.getPlayer().getUniqueId();
         for (ActiveSession session : sessions.values()) {
-            if (session.players().contains(player)) session.departed.add(player);
+            if (session.players().contains(player) && !session.released.contains(player)) session.departed.add(player);
         }
         for (Map.Entry<String, WaitingQueue> entry : List.copyOf(queues.entrySet())) {
             WaitingQueue queue = entry.getValue();
@@ -290,9 +335,7 @@ public final class QueueManager implements Listener {
 
     private void restoreOnJoin(Player player) {
         if (!player.isOnline()) return;
-        ActiveSession active = sessions.values().stream()
-                .filter(session -> session.players().contains(player.getUniqueId()))
-                .findFirst().orElse(null);
+        ActiveSession active = activeSession(player.getUniqueId());
         if (active != null && !active.departed.contains(player.getUniqueId())) return;
         try {
             Location destination = SQLHandler.getInstance().getReturnLocation(player.getUniqueId());
@@ -396,10 +439,7 @@ public final class QueueManager implements Listener {
     public Optional<GameSession> getPlayerActiveSession(UUID uuid) {
         requireMainThread();
         Objects.requireNonNull(uuid, "uuid");
-        return sessions.values().stream()
-                .filter(session -> session.players().contains(uuid))
-                .<GameSession>map(session -> session)
-                .findFirst();
+        return Optional.ofNullable(activeSession(uuid));
     }
 
     public class ActiveSession implements GameSession {
@@ -411,6 +451,8 @@ public final class QueueManager implements Listener {
         private final Map<UUID, Scoreboard> previousScoreboards;
         private final List<UUID> players;
         private final Set<UUID> departed = new LinkedHashSet<>();
+        private final Set<UUID> removedFromGame = new LinkedHashSet<>();
+        private final Set<UUID> released = new LinkedHashSet<>();
 
         public ActiveSession(String gameId, String mapName, World world, Map<UUID, Location> returns,
                              Map<UUID, Scoreboard> previousScoreboards) {
@@ -439,6 +481,11 @@ public final class QueueManager implements Listener {
                     restoreScoreboard(player, previous);
                     returnPlayer(player, entry.getValue());
                 }
+            }
+            try {
+                MapManager.getInstance().deleteCopiedWorld(gameId, world);
+            } catch (RuntimeException e) {
+                plugin.getLogger().log(Level.SEVERE, "Could not clean up game world for " + id, e);
             }
         }
     }

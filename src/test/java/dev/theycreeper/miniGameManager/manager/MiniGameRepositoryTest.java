@@ -3,9 +3,11 @@ package dev.theycreeper.miniGameManager.manager;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -22,6 +24,102 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class MiniGameRepositoryTest {
+    @Test
+    void storesTheLatestGamemodeForExistingPlayers() throws SQLException {
+        Connection connection = DriverManager.getConnection("jdbc:sqlite::memory:");
+        SQLHandler repository = new SQLHandler(() -> connection);
+        UUID worldId = UUID.randomUUID();
+        World world = mock(World.class);
+        when(world.getUID()).thenReturn(worldId);
+        UUID uuid = UUID.randomUUID();
+        Player player = mock(Player.class);
+        PlayerInventory inventory = mock(PlayerInventory.class);
+        Location first = new Location(world, -3.25, 70.5, 6, 90, -15);
+        Location second = new Location(world, 10, 64, -2, 20, 5);
+        when(player.getUniqueId()).thenReturn(uuid);
+        when(player.getName()).thenReturn("player");
+        when(player.getInventory()).thenReturn(inventory);
+        when(player.getGameMode()).thenReturn(GameMode.CREATIVE, GameMode.SURVIVAL);
+        when(player.getLocation()).thenReturn(first, second);
+        try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(() -> Bukkit.getWorld(worldId)).thenReturn(world);
+            repository.storeInventory(player);
+            assertEquals(GameMode.CREATIVE, repository.getPlayerGameMode(uuid));
+            assertEquals(first, repository.getPlayerLocation(uuid));
+            repository.storeInventory(player);
+            assertEquals(GameMode.SURVIVAL, repository.getPlayerGameMode(uuid));
+            assertEquals(second, repository.getPlayerLocation(uuid));
+        } finally {
+            repository.close();
+        }
+    }
+
+    @Test
+    void playerLocationsCanBeSetAndRetrievedByUuid() throws SQLException {
+        Connection connection = DriverManager.getConnection("jdbc:sqlite::memory:");
+        SQLHandler repository = new SQLHandler(() -> connection);
+        UUID uuid = UUID.randomUUID();
+        UUID other = UUID.randomUUID();
+        UUID worldId = UUID.randomUUID();
+        World world = mock(World.class);
+        when(world.getUID()).thenReturn(worldId);
+        Location first = new Location(world, -1.25, 72.5, 3.75, 35, -12);
+        Location second = new Location(world, 4, 5, 6, -90, 30);
+        try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(() -> Bukkit.getWorld(worldId)).thenReturn(world);
+            assertThrows(IllegalStateException.class, () -> repository.getPlayerLocation(uuid));
+            repository.setPlayerLocation(uuid, first);
+            repository.setPlayerLocation(other, second);
+            repository.setPlayerLocation(uuid, second);
+            assertEquals(second, repository.getPlayerLocation(uuid));
+            assertEquals(second, repository.getPlayerLocation(other));
+            assertThrows(IllegalArgumentException.class,
+                    () -> repository.setPlayerLocation(uuid, new Location(world, Double.NaN, 1, 2)));
+            assertEquals(second, repository.getPlayerLocation(uuid));
+            bukkit.when(() -> Bukkit.getWorld(worldId)).thenReturn(null);
+            assertThrows(IllegalStateException.class, () -> repository.getPlayerLocation(uuid));
+        } finally {
+            repository.close();
+        }
+    }
+
+    @Test
+    void inventoryFailureRollsBackLocationAndGamemode() throws SQLException {
+        Connection connection = DriverManager.getConnection("jdbc:sqlite::memory:");
+        SQLHandler repository = new SQLHandler(() -> connection);
+        UUID worldId = UUID.randomUUID();
+        World world = mock(World.class);
+        when(world.getUID()).thenReturn(worldId);
+        Player player = mock(Player.class);
+        PlayerInventory inventory = mock(PlayerInventory.class);
+        ItemStack item = mock(ItemStack.class);
+        UUID uuid = UUID.randomUUID();
+        Location first = new Location(world, 1, 2, 3);
+        Location second = new Location(world, 8, 9, 10);
+        when(player.getUniqueId()).thenReturn(uuid);
+        when(player.getName()).thenReturn("player");
+        when(player.getInventory()).thenReturn(inventory);
+        when(player.getGameMode()).thenReturn(GameMode.SURVIVAL, GameMode.CREATIVE);
+        when(player.getLocation()).thenReturn(first, second);
+        when(inventory.getSize()).thenReturn(0, 1);
+        when(inventory.getItem(0)).thenReturn(item);
+        when(item.getType()).thenReturn(Material.GOLD_INGOT);
+        when(item.getAmount()).thenReturn(1);
+        when(item.serializeAsBytes()).thenReturn(new byte[]{1});
+        try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(() -> Bukkit.getWorld(worldId)).thenReturn(world);
+            repository.storeInventory(player);
+            try (var statement = connection.createStatement()) {
+                statement.execute("CREATE TRIGGER fail_inventory BEFORE INSERT ON mgm_inventory_item BEGIN SELECT RAISE(ABORT, 'test failure'); END");
+            }
+            assertThrows(IllegalStateException.class, () -> repository.storeInventory(player));
+            assertEquals(first, repository.getPlayerLocation(uuid));
+            assertEquals(GameMode.SURVIVAL, repository.getPlayerGameMode(uuid));
+        } finally {
+            repository.close();
+        }
+    }
+
     @Test
     void persistsPlayerGamemodeLocationAndInventory() throws SQLException {
         Connection connection = DriverManager.getConnection("jdbc:sqlite::memory:");

@@ -1,6 +1,7 @@
 package dev.theycreeper.miniGameManager.manager;
 
 import dev.theycreeper.miniGameManager.models.EmptyWorldGenerator;
+import dev.theycreeper.miniGameManager.MiniGameManager;
 import org.bukkit.*;
 import org.bukkit.entity.Player;
 
@@ -13,10 +14,16 @@ import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.Comparator;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
 import java.util.stream.Stream;
 
 public class MapManager {
     private static MapManager instance;
+    private final ExecutorService cleanup = Executors.newSingleThreadExecutor();
 
     private MapManager() {
     }
@@ -114,11 +121,54 @@ public class MapManager {
                     } else {
                         Files.copy(path, target, StandardCopyOption.COPY_ATTRIBUTES);
                     }
+
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
                 }
             });
         }
+    }
+
+    public void deleteCopiedWorld(String gameId, World world) {
+        Path root = dimensionPath(Bukkit.getServer().getLevelDirectory().resolve("dimensions"),
+                "destinationMap/" + gameId).toAbsolutePath().normalize();
+        Path directory = world.getWorldPath().toAbsolutePath().normalize();
+        if (!root.equals(directory.getParent())
+                || !directory.getFileName().toString().matches("[0-9a-fA-F-]{36}_\\d+")) {
+            throw new IllegalStateException("Refusing to delete unexpected world directory: " + directory);
+        }
+        if (!world.getPlayers().isEmpty() || !Bukkit.unloadWorld(world, false)) {
+            throw new IllegalStateException("Could not unload copied world " + directory);
+        }
+        cleanup.execute(() -> {
+            try {
+                deleteDirectory(directory);
+            } catch (IOException | RuntimeException e) {
+                MiniGameManager.getInstance().getLogger().log(Level.SEVERE,
+                        "Could not delete copied world " + directory, e);
+            }
+        });
+    }
+
+    static void deleteDirectory(Path directory) throws IOException {
+        try (Stream<Path> paths = Files.walk(directory)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
+    }
+
+    public void shutdown() {
+        cleanup.shutdown();
+        try {
+            if (!cleanup.awaitTermination(30, TimeUnit.SECONDS)) {
+                MiniGameManager.getInstance().getLogger().warning("Copied world cleanup is still running");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            MiniGameManager.getInstance().getLogger().log(Level.WARNING, "Interrupted waiting for world cleanup", e);
+        }
+        instance = null;
     }
 
     public void moveToGameMap(Player player, String gameName, String mapName) {

@@ -2,6 +2,7 @@ package dev.theycreeper.miniGameManager.api;
 
 import org.bukkit.Location;
 import org.bukkit.World;
+import org.bukkit.entity.Player;
 
 /**
  * A game registered with MiniGameManager. All methods run on the server thread.
@@ -24,6 +25,16 @@ public interface MiniGameProvider {
 
     /** Start immediately; MiniGameManager has already run the countdown. */
     void start(GameSession session);
+
+    /** Whether individual players can leave a running session. */
+    default boolean canRemovePlayer() {
+        return false;
+    }
+
+    /** Restore game-specific state and remove a player from a running session. */
+    default void removePlayer(GameSession session, Player player) {
+        throw new UnsupportedOperationException("This game cannot remove individual players");
+    }
 
     /** Stop a session, including any partially started session. */
     void stop(GameSession session);
