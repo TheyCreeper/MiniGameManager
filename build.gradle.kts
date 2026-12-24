@@ -11,6 +11,7 @@ repositories {
 dependencies {
     compileOnly("io.papermc.paper:paper-api:26.3.build.+")
     compileOnly("dev.theycreeper:PartyLib:1.0")
+    compileOnly("net.dmulloy2:ProtocolLib:5.4.0")
     testImplementation("org.junit.jupiter:junit-jupiter:5.13.3")
     testImplementation("org.mockito:mockito-core:5.22.0")
     testImplementation("io.papermc.paper:paper-api:26.3.build.+")

@@ -122,7 +122,7 @@ public class MapManager {
     }
 
     public void moveToGameMap(Player player, String gameName, String mapName) {
-        String mapUuid = MiniGameRepository.getInstance().getMapUuid(gameName, mapName);
+        String mapUuid = SQLHandler.getInstance().getMapUuid(gameName, mapName);
         String worldPath = "originMap/" + gameName + "/" + mapUuid;
         moveToGameMap(player, worldPath);
     }

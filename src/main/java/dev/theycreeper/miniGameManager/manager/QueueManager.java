@@ -22,6 +22,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
@@ -33,11 +34,17 @@ public final class QueueManager implements Listener {
     private final Map<String, WaitingQueue> queues = new LinkedHashMap<>();
     private final Map<UUID, ActiveSession> sessions = new LinkedHashMap<>();
     private final int countdownSeconds;
-
+    private static QueueManager instance;
     public QueueManager(MiniGameManager plugin) {
         this.plugin = plugin;
         countdownSeconds = plugin.getConfig().getInt("queue-countdown-seconds", 15);
         if (countdownSeconds < 0) throw new IllegalStateException("queue-countdown-seconds must not be negative");
+        instance = this;
+    }
+
+    public static QueueManager getInstance() {
+        if (instance == null) throw new IllegalStateException("QueueManager instance is null, which means there's a pretty serious problem with MiniGameManager or a plugin which uses it.");
+        return instance;
     }
 
     public void register(Plugin owner, MiniGameProvider provider) {
@@ -86,7 +93,7 @@ public final class QueueManager implements Listener {
         requireMainThread();
         Registration registration = providers.get(gameId);
         if (registration == null) throw new IllegalStateException("No plugin registered game: " + gameId);
-        if (!MiniGameRepository.getInstance().getAllGameNames().contains(gameId)) {
+        if (!SQLHandler.getInstance().getAllGameNames().contains(gameId)) {
             throw new IllegalStateException("Game has not been added: " + gameId);
         }
         List<UUID> members = PartyLib.getInstance().getMembers(executor).orElse(List.of(executor));
@@ -99,7 +106,7 @@ public final class QueueManager implements Listener {
         for (UUID member : members) {
             if (Bukkit.getPlayer(member) == null) throw new IllegalStateException("All party members must be online");
             if (isBusy(member)) throw new IllegalStateException("A party member is already queued or in a game");
-            if (MiniGameRepository.getInstance().hasReturnLocation(member)) {
+            if (SQLHandler.getInstance().hasReturnLocation(member)) {
                 throw new IllegalStateException("A party member must return from their previous game first");
             }
         }
@@ -115,7 +122,7 @@ public final class QueueManager implements Listener {
             returns.put(member, player.getLocation().clone());
             scoreboards.put(member, player.getScoreboard());
         }
-        MiniGameRepository.getInstance().saveReturnLocations(returns);
+        SQLHandler.getInstance().saveReturnLocations(returns);
         try {
             for (UUID member : members) {
                 Player player = Bukkit.getPlayer(member);
@@ -202,10 +209,10 @@ public final class QueueManager implements Listener {
     }
 
     private WaitingQueue createQueue(String id, MiniGameProvider provider) {
-        List<String> maps = MiniGameRepository.getInstance().getAllMapUuid(id);
+        List<String> maps = SQLHandler.getInstance().getAllMapUuid(id);
         if (maps == null || maps.isEmpty()) throw new IllegalStateException("No maps configured for " + id);
         String mapId = maps.get(ThreadLocalRandom.current().nextInt(maps.size()));
-        String mapName = MiniGameRepository.getInstance().getMapName(UUID.fromString(mapId));
+        String mapName = SQLHandler.getInstance().getMapName(UUID.fromString(mapId));
         String copied = Path.of(MapManager.getInstance().CopyMap(mapId, id)).getFileName().toString();
         World world = MapManager.getInstance().loadGameWorld("destinationMap/" + id + "/" + copied);
         if (world == null) throw new IllegalStateException("Could not load copied map " + copied);
@@ -288,7 +295,7 @@ public final class QueueManager implements Listener {
                 .findFirst().orElse(null);
         if (active != null && !active.departed.contains(player.getUniqueId())) return;
         try {
-            Location destination = MiniGameRepository.getInstance().getReturnLocation(player.getUniqueId());
+            Location destination = SQLHandler.getInstance().getReturnLocation(player.getUniqueId());
             if (destination != null && returnPlayer(player, destination) && active != null) {
                 active.returns.remove(player.getUniqueId());
                 Scoreboard previous = active.previousScoreboards.remove(player.getUniqueId());
@@ -310,7 +317,7 @@ public final class QueueManager implements Listener {
     private boolean returnPlayer(Player player, Location destination) {
         try {
             if (player.teleport(destination)) {
-                MiniGameRepository.getInstance().removeReturnLocation(player.getUniqueId());
+                SQLHandler.getInstance().removeReturnLocation(player.getUniqueId());
                 return true;
             }
         } catch (RuntimeException e) {
@@ -385,7 +392,17 @@ public final class QueueManager implements Listener {
         }
     }
 
-    private final class ActiveSession implements GameSession {
+    // Public methods
+    public Optional<GameSession> getPlayerActiveSession(UUID uuid) {
+        requireMainThread();
+        Objects.requireNonNull(uuid, "uuid");
+        return sessions.values().stream()
+                .filter(session -> session.players().contains(uuid))
+                .<GameSession>map(session -> session)
+                .findFirst();
+    }
+
+    public class ActiveSession implements GameSession {
         private final UUID id = UUID.randomUUID();
         private final String gameId;
         private final String mapName;
@@ -395,8 +412,8 @@ public final class QueueManager implements Listener {
         private final List<UUID> players;
         private final Set<UUID> departed = new LinkedHashSet<>();
 
-        private ActiveSession(String gameId, String mapName, World world, Map<UUID, Location> returns,
-                              Map<UUID, Scoreboard> previousScoreboards) {
+        public ActiveSession(String gameId, String mapName, World world, Map<UUID, Location> returns,
+                             Map<UUID, Scoreboard> previousScoreboards) {
             this.gameId = gameId;
             this.mapName = mapName;
             this.world = world;
@@ -425,4 +442,5 @@ public final class QueueManager implements Listener {
             }
         }
     }
+
 }

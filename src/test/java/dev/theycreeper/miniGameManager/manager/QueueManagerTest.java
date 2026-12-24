@@ -47,6 +47,8 @@ class QueueManagerTest {
             assertEquals(List.of(f.firstId, f.secondId), session.getValue().players());
             assertEquals("house", session.getValue().mapName());
             assertSame(f.gameWorld, session.getValue().world());
+            assertSame(session.getValue(), f.manager.getPlayerActiveSession(f.firstId).orElseThrow());
+            assertTrue(f.manager.getPlayerActiveSession(UUID.randomUUID()).isEmpty());
             assertThrows(UnsupportedOperationException.class, () -> session.getValue().players().clear());
             verify(f.repository, times(2)).saveReturnLocations(anyMap());
             verify(f.first).teleport(f.gameSpawn);
@@ -58,6 +60,7 @@ class QueueManagerTest {
             verify(f.second).teleport(f.secondOrigin);
             verify(f.first, times(2)).setScoreboard(f.firstBoard);
             verify(f.repository, times(1)).removeReturnLocation(f.firstId);
+            assertTrue(f.manager.getPlayerActiveSession(f.firstId).isEmpty());
         }
     }
 
@@ -258,7 +261,7 @@ class QueueManagerTest {
         final MiniGameManager plugin = mock(MiniGameManager.class);
         final Plugin owner = mock(Plugin.class);
         final MiniGameProvider provider = mock(MiniGameProvider.class);
-        final MiniGameRepository repository = mock(MiniGameRepository.class);
+        final SQLHandler repository = mock(SQLHandler.class);
         final MapManager maps = mock(MapManager.class);
         final PartyLib party = mock(PartyLib.class);
         final BukkitScheduler scheduler = mock(BukkitScheduler.class);
@@ -281,7 +284,7 @@ class QueueManagerTest {
         final Location gameSpawn = new Location(gameWorld, 0, 64, 0);
         final MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class);
         final MockedStatic<PartyLib> partyLib = mockStatic(PartyLib.class);
-        final MockedStatic<MiniGameRepository> repositoryStatic = mockStatic(MiniGameRepository.class);
+        final MockedStatic<SQLHandler> repositoryStatic = mockStatic(SQLHandler.class);
         final MockedStatic<MapManager> mapsStatic = mockStatic(MapManager.class);
         final QueueManager manager;
 
@@ -329,7 +332,7 @@ class QueueManagerTest {
             bukkit.when(() -> Bukkit.getPlayer(secondId)).thenReturn(second);
             partyLib.when(PartyLib::getInstance).thenReturn(party);
             when(party.getMembers(any())).thenReturn(Optional.empty());
-            repositoryStatic.when(MiniGameRepository::getInstance).thenReturn(repository);
+            repositoryStatic.when(SQLHandler::getInstance).thenReturn(repository);
             mapsStatic.when(MapManager::getInstance).thenReturn(maps);
             when(repository.getAllGameNames()).thenReturn(List.of("example"));
             when(repository.getAllMapUuid("example")).thenReturn(List.of(mapId.toString()));

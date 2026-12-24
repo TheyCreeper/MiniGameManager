@@ -1,7 +1,6 @@
 package dev.theycreeper.miniGameManager.commands;
 
-import dev.theycreeper.miniGameManager.MiniGameManager;
-import dev.theycreeper.miniGameManager.manager.MiniGameRepository;
+import dev.theycreeper.miniGameManager.manager.SQLHandler;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -15,7 +14,7 @@ public class AddGameCommand implements CommandExecutor {
             sender.sendMessage("Must be player to run action!");
             return false;
         }
-        MiniGameRepository.getInstance()
+        SQLHandler.getInstance()
                 .addGame(CommandUtils
                         .getSanitizedArgsList(args)
                         .getFirst());

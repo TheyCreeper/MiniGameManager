@@ -1,7 +1,7 @@
 package dev.theycreeper.miniGameManager.commands;
 
 import dev.theycreeper.miniGameManager.manager.MapManager;
-import dev.theycreeper.miniGameManager.manager.MiniGameRepository;
+import dev.theycreeper.miniGameManager.manager.SQLHandler;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabExecutor;
@@ -27,7 +27,7 @@ public class EditMap implements TabExecutor {
     @Override
     public @Nullable List<String> onTabComplete(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, @NotNull String @NotNull [] args) {
         List<String> stringArg = CommandUtils.getSanitizedArgsList(args);
-        if (stringArg.size() > 1) return MiniGameRepository.getInstance().getAllMapNames(stringArg.getFirst());
-        return MiniGameRepository.getInstance().getAllGameNames();
+        if (stringArg.size() > 1) return SQLHandler.getInstance().getAllMapNames(stringArg.getFirst());
+        return SQLHandler.getInstance().getAllGameNames();
     }
 }

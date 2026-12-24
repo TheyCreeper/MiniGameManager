@@ -4,7 +4,7 @@ version: '${version}'
 main: dev.theycreeper.miniGameManager.MiniGameManager
 api-version: '26.3'
 load: POSTWORLD
-depend: [ PartyLib ]
+depend: [ PartyLib, ProtocolLib ]
 commands:
   addgame:
     description: Add a game to the servers

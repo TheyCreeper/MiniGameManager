@@ -1,22 +1,26 @@
 package dev.theycreeper.miniGameManager;
 
+import dev.theycreeper.miniGameManager.Listeners.ItemClickListener;
 import dev.theycreeper.miniGameManager.commands.*;
-import dev.theycreeper.miniGameManager.manager.MiniGameRepository;
+import dev.theycreeper.miniGameManager.manager.SQLHandler;
 import dev.theycreeper.miniGameManager.manager.QueueManager;
 import dev.theycreeper.miniGameManager.api.MiniGameProvider;
+import dev.theycreeper.miniGameManager.Listeners.TabListener;
 import dev.theycreeper.miniGameManager.utils.ConfigHandler;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Objects;
 import java.util.logging.Level;
 
 public final class MiniGameManager extends JavaPlugin {
     private static MiniGameManager instance;
-    private MiniGameRepository repository;
+    private SQLHandler repository;
     private QueueManager queueManager;
-
+    private TabListener tabListener;
+    private ItemClickListener itemClickListener;
     public static MiniGameManager getInstance() {
         return instance;
     }
@@ -26,10 +30,15 @@ public final class MiniGameManager extends JavaPlugin {
         // Plugin startup logic
         instance = this;
         handleConfig();
-        repository = MiniGameRepository.getInstance();
+        itemClickListener = new ItemClickListener();
+        repository = SQLHandler.getInstance();
         queueManager = new QueueManager(this);
         getServer().getPluginManager().registerEvents(queueManager, this);
+        tabListener = new TabListener();
+        getServer().getPluginManager().registerEvents(tabListener, this);
+        tabListener.initialize();
         getServer().getScheduler().runTaskTimer(this, queueManager::tick, 20L, 20L);
+        getServer().getPluginManager().registerEvents(itemClickListener, this);
         registerCommands();
 //        getServer().getPluginManager().registerEvents(miniGameManager, this);
     }
@@ -37,6 +46,7 @@ public final class MiniGameManager extends JavaPlugin {
     @Override
     public void onDisable() {
         if (queueManager != null) queueManager.shutdown();
+        if (tabListener != null) tabListener.shutdown();
         try {
             if (repository != null) {
                 repository.close();
@@ -57,6 +67,11 @@ public final class MiniGameManager extends JavaPlugin {
 
     public QueueManager getQueueManager() {
         return queueManager;
+    }
+
+    /** Opens a connection to the shared database; the caller must close it. */
+    public Connection getSqlConnection() throws SQLException {
+        return dev.theycreeper.partyLib.manager.SQLHandler.getInstance().openConnection();
     }
 
     private void handleConfig() {

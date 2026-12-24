@@ -1,8 +1,12 @@
 package dev.theycreeper.miniGameManager.manager;
 
 import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.World;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.PlayerInventory;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
@@ -19,9 +23,72 @@ import static org.mockito.Mockito.*;
 
 class MiniGameRepositoryTest {
     @Test
+    void persistsPlayerGamemodeLocationAndInventory() throws SQLException {
+        Connection connection = DriverManager.getConnection("jdbc:sqlite::memory:");
+        SQLHandler repository = new SQLHandler(() -> connection);
+        UUID playerId = UUID.randomUUID();
+        UUID worldId = UUID.randomUUID();
+        World world = mock(World.class);
+        when(world.getUID()).thenReturn(worldId);
+        Location location = new Location(world, 10.5, 70.25, -4.75, 135, -20);
+        Player player = mock(Player.class);
+        PlayerInventory inventory = mock(PlayerInventory.class);
+        Inventory storedInventory = mock(Inventory.class);
+        when(player.getUniqueId()).thenReturn(playerId);
+        when(player.getName()).thenReturn("TestPlayer");
+        when(player.getGameMode()).thenReturn(GameMode.CREATIVE);
+        when(player.getLocation()).thenReturn(location);
+        when(player.getInventory()).thenReturn(inventory);
+        when(inventory.getSize()).thenReturn(45);
+
+        try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(() -> Bukkit.getWorld(worldId)).thenReturn(world);
+            bukkit.when(() -> Bukkit.createInventory(null, 45))
+                    .thenReturn(storedInventory);
+            repository.storeInventory(player);
+            assertEquals(GameMode.CREATIVE, repository.getPlayerGameMode(playerId));
+            assertEquals(location, repository.getPlayerLocation(playerId));
+            assertNotNull(repository.getStoredInventory(playerId));
+        } finally {
+            repository.close();
+        }
+    }
+
+    @Test
+    void retrievesStoredPlayerFieldsAndRejectsMissingValues() throws SQLException {
+        Connection connection = DriverManager.getConnection("jdbc:sqlite::memory:");
+        SQLHandler repository = new SQLHandler(() -> connection);
+        UUID playerId = UUID.randomUUID();
+        UUID missingId = UUID.randomUUID();
+        try {
+            try (var insert = connection.prepareStatement(
+                    "INSERT INTO mgm_player (uuid, gamemode, can_fly, health, food_level) VALUES (?, ?, ?, ?, ?)")) {
+                insert.setString(1, playerId.toString());
+                insert.setString(2, "SURVIVAL");
+                insert.setBoolean(3, true);
+                insert.setDouble(4, 17.5);
+                insert.setInt(5, 13);
+                insert.executeUpdate();
+            }
+            assertEquals(GameMode.SURVIVAL, repository.getPlayerGameMode(playerId));
+            assertTrue(repository.getPlayerCouldFly(playerId));
+            assertEquals(17.5, repository.getPlayerHealth(playerId));
+            assertEquals(13, repository.getPlayerFoodLevel(playerId));
+            assertThrows(IllegalStateException.class, () -> repository.getPlayerGameMode(missingId));
+            try (var update = connection.prepareStatement("UPDATE mgm_player SET gamemode = NULL WHERE uuid = ?")) {
+                update.setString(1, playerId.toString());
+                update.executeUpdate();
+            }
+            assertThrows(IllegalStateException.class, () -> repository.getPlayerGameMode(playerId));
+        } finally {
+            repository.close();
+        }
+    }
+
+    @Test
     void persistsReturnLocationsAndRollsBackConflictingBatches() throws SQLException {
         Connection connection = DriverManager.getConnection("jdbc:sqlite::memory:");
-        MiniGameRepository repository = new MiniGameRepository(() -> connection);
+        SQLHandler repository = new SQLHandler(() -> connection);
         UUID player = UUID.randomUUID();
         UUID other = UUID.randomUUID();
         UUID worldId = UUID.randomUUID();
@@ -49,7 +116,7 @@ class MiniGameRepositoryTest {
     @Test
     void retrievesAllGameNames() throws SQLException {
         Connection connection = DriverManager.getConnection("jdbc:sqlite::memory:");
-        MiniGameRepository repository = new MiniGameRepository(() -> connection);
+        SQLHandler repository = new SQLHandler(() -> connection);
         try {
             assertTrue(repository.getAllGameNames().isEmpty());
 
@@ -67,7 +134,7 @@ class MiniGameRepositoryTest {
     @Test
     void retrievesMapUuidByGameAndMapName() throws SQLException {
         Connection connection = DriverManager.getConnection("jdbc:sqlite::memory:");
-        MiniGameRepository repository = new MiniGameRepository(() -> connection);
+        SQLHandler repository = new SQLHandler(() -> connection);
         try {
             repository.addGame("First");
             UUID gameUuid = UUID.fromString(repository.getGameUuid("First"));
@@ -86,12 +153,12 @@ class MiniGameRepositoryTest {
     @Test
     void initializesSqliteTables() throws SQLException {
         Connection connection = DriverManager.getConnection("jdbc:sqlite::memory:");
-        MiniGameRepository repository = new MiniGameRepository(() -> connection);
+        SQLHandler repository = new SQLHandler(() -> connection);
         try {
-            try (var tables = connection.getMetaData().getTables(null, null, "game", null)) {
+            try (var tables = connection.getMetaData().getTables(null, null, "mgm_game", null)) {
                 assertTrue(tables.next());
             }
-            try (var tables = connection.getMetaData().getTables(null, null, "origin_map", null)) {
+            try (var tables = connection.getMetaData().getTables(null, null, "mgm_origin_map", null)) {
                 assertTrue(tables.next());
             }
         } finally {
@@ -114,7 +181,7 @@ class MiniGameRepositoryTest {
                 });
 
         IllegalStateException error = assertThrows(IllegalStateException.class,
-                () -> new MiniGameRepository(() -> failingConnection));
+                () -> new SQLHandler(() -> failingConnection));
         assertTrue(error.getCause().getCause() instanceof SQLException);
         assertTrue(connection.isClosed());
     }
@@ -123,7 +190,7 @@ class MiniGameRepositoryTest {
     void reportsConnectionFailure() {
         SQLException failure = new SQLException("connection failure");
         IllegalStateException error = assertThrows(IllegalStateException.class,
-                () -> new MiniGameRepository(() -> { throw failure; }));
+                () -> new SQLHandler(() -> { throw failure; }));
         assertSame(failure, error.getCause());
     }
 }

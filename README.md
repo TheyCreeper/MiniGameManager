@@ -6,8 +6,17 @@ to depend on or name each game plugin in its code.
 
 ## Setup
 
-Install PartyLib, MiniGameManager, and the game plugins. Configure the manager's
-database and `queue-countdown-seconds` in its config. Register each game and
+Install PartyLib, MiniGameManager, and the game plugins. Configure the shared
+database in `plugins/PartyLib/config.yml` and `queue-countdown-seconds` in
+MiniGameManager's config. All plugins use the same MySQL database or
+`plugins/PartyLib/parties.db` when MySQL is disabled. Create the MySQL database
+before starting the server.
+
+Existing MiniGameManager and game-plugin database settings are no longer used.
+Back up and migrate their data into the shared database before switching;
+separate SQLite files and MySQL databases are not migrated automatically.
+
+Register each game and
 its maps using `/addgame <game-id>` and `/addmap <game-id> <map-name>`, then
 use `/editmap <game-id> <map-name>` to build the map. The game ID must match
 the ID registered by the game plugin. Map names identify the game-specific map
@@ -32,6 +41,8 @@ queues themselves do not survive a restart. Copied worlds are not automatically
 deleted and require administrator cleanup when no longer in use.
 Players who disconnect during a game return to their previous location when
 they rejoin; they cannot queue again until that session ends.
+The tab list shows players in the viewer's current world, without changing
+in-world player visibility.
 
 ## Game plugin API
 

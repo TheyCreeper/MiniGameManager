@@ -1,7 +1,7 @@
 package dev.theycreeper.miniGameManager.commands;
 
 import dev.theycreeper.miniGameManager.manager.MapManager;
-import dev.theycreeper.miniGameManager.manager.MiniGameRepository;
+import dev.theycreeper.miniGameManager.manager.SQLHandler;
 import org.bukkit.World;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
@@ -25,9 +25,9 @@ public class AddGameMap implements TabExecutor {
         World newWorld = MapManager.getInstance().addMapToGame(stringArg.getFirst());
         newWorld.save();
         UUID mapUuid = UUID.fromString(CommandUtils.getWorldName(newWorld));
-        UUID gameUuid = UUID.fromString(MiniGameRepository.getInstance().getGameUuid(stringArg.getFirst()));
+        UUID gameUuid = UUID.fromString(SQLHandler.getInstance().getGameUuid(stringArg.getFirst()));
 
-        MiniGameRepository.getInstance().addNewMap(mapUuid, gameUuid, stringArg.getLast());
+        SQLHandler.getInstance().addNewMap(mapUuid, gameUuid, stringArg.getLast());
         sender.sendMessage("Successfully created map " + stringArg.getLast());
         return false;
     }
@@ -36,7 +36,7 @@ public class AddGameMap implements TabExecutor {
     public @Nullable List<String> onTabComplete(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, @NotNull String @NotNull [] args) {
         List<String> stringArg = CommandUtils.getSanitizedArgsList(args);
         if (stringArg.size() > 1) return List.of();
-        List<String> gameNames = MiniGameRepository.getInstance().getAllGameNames();
+        List<String> gameNames = SQLHandler.getInstance().getAllGameNames();
         return gameNames;
     }
 }
